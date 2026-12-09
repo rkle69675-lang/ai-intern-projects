@@ -1,91 +1,72 @@
-# AI Customer Support Agent (LangGraph)
+# 多工具 AI Agent 任务助手（LangGraph StateGraph + DeepSeek API）
 
-A beginner-friendly customer support agent built with **LangGraph**. It uses the
-prebuilt ReAct agent runtime to reason about a customer's question, call small
-backend tools, observe the results, and respond — all while keeping conversation
-state across turns with an in-memory checkpointer.
+基于 **LangGraph `StateGraph`** 与 **Function Calling（JSON Schema）** 构建的多工具协同智能体，接入 **DeepSeek API（`deepseek-chat`）**，支持多轮上下文记忆、参数缺省校验反问与步数/异常兜底。
 
-## What it demonstrates
+---
 
-- **Tool-calling agents** with LangGraph's `create_react_agent`.
-- **Stateful conversations** using a `MemorySaver` checkpointer and a `thread_id`.
-- A clean separation between the **agent reasoning loop** and the **tools** that
-  represent your backend (order lookup, shipping estimate, refund policy,
-  campus court availability).
+## 核心架构与状态流转
 
-## Tools the agent can use
-
-| Tool | Description |
-| --- | --- |
-| `lookup_order` | Returns the status, item, and total for an order ID. |
-| `estimate_shipping` | Estimates a delivery date for a shipped order. |
-| `refund_policy` | Returns the store's refund/return policy. |
-| `query_court` | Checks campus sports court availability (badminton, basketball, tennis, table tennis). |
-
-The backend is mocked in-memory so you can run the project without any external
-service. Three sample orders are available: `A1001`, `A1002`, `A1003`.
-
-## How to Get Started
-
-### 1. Clone the repository
-
-```bash
-git clone https://github.com/thejenilsoni/master-ai-agents.git
-cd master-ai-agents/langgraph/beginner/ai-customer-support-agent
+```text
+START ──▶ agent（DeepSeek 工具调度）
+            │
+            ├── 无 tool_calls ──────────────────────────▶ END
+            │
+            └── 有 tool_calls ──▶ validate_params（参数校验节点）
+                                    │
+                                    ├── 缺参 / 幻觉占位 / 日期非法 ──▶ clarify（反问补全）──▶ END
+                                    │
+                                    └── 校验通过 ──▶ tools（执行工具 + 异常捕获）
+                                                       │
+                                                       ├── 连续异常达上限 ──▶ fallback ──▶ END
+                                                       └── 正常返回 ──▶ agent
 ```
 
-### 2. Install dependencies
+### 关键设计
+* **防“脑补幻觉参数”**：`validate_params` 节点在工具执行前拦截空值、占位符（如 `未知`、`待确认`、`场地`）及非法日期格式（非 `YYYY-MM-DD`），自动补齐协议所需的取消 `ToolMessage` 后强制路由至 `clarify` 反问分支，由用户多轮补充后继续。
+* **防死循环与异常兜底**：通过 `recursion_limit`（默认 `8`）限制单轮最大推理步数，并在工具调用层捕获异常、统计连续错误次数（超过上限触发 `fallback` 节点优雅降级）。
+* **多轮会话状态持久化**：集成 LangGraph `MemorySaver` Checkpointer 按 `thread_id` 保存上下文。
 
+---
+
+## 集成工具列表
+
+| 工具名 | 功能说明 | 关键参数与校验规则 |
+| --- | --- | --- |
+| `query_court` | 查询校园体育场地余量（羽毛球/篮球/网球/乒乓球） | `venue`（必填，自动兼容“场/馆”后缀）、`day`（可选，校验 `YYYY-MM-DD`） |
+| `lookup_order` | 查询订单详情与状态（示例单号 `A1001`~`A1003`） | `order_id`（必填，去空格转大写，拦截占位符） |
+| `estimate_shipping` | 估算已发货订单预计送达日期 | `order_id`（必填，区分 `processing`/`delivered` 状态） |
+| `refund_policy` | 返回退换货与退款时效规则 | 无参数 |
+
+---
+
+## 快速开始
+
+### 1. 安装依赖
 ```bash
+cd ai-agent
 pip install -r requirements.txt
+# 或使用 uv：
+uv venv && uv pip install -r requirements.txt
 ```
 
-### 3. Set your DeepSeek API key
-
+### 2. 配置密钥（仅从环境变量读取）
 ```bash
-cp .env.example .env   # then edit .env
-# or simply:
-export DEEPSEEK_API_KEY="sk-..."
+cp .env.example .env
+# 在 .env 中填入你的密钥：
+# DEEPSEEK_API_KEY=sk-...
 ```
 
-### 4. Run the agent
+### 3. 运行自测（无需 API Key）
+```bash
+python support_agent.py --selftest
+```
+自测覆盖 4 个工具的边界条件、参数校验拦截逻辑，以及真实 `StateGraph` 编排分支（缺参反问路由、正常工具执行、`recursion_limit` 兜底）。
 
+### 4. 启动多轮交互对话
 ```bash
 python support_agent.py
 ```
 
-## Verifying it
+---
 
-```bash
-python support_agent.py --selftest   # 18 checks, no API key, nothing installed
-```
-
-The tools are plain functions and LangGraph is imported only inside
-`build_agent`, so the agent's logic can be checked for free. An agent whose
-tools are wrong is wrong no matter how good the model is — and the tools are
-where the quiet mistakes live. This caught one: order lookup normalised the id
-for the dictionary lookup but echoed the raw string back, so a pasted
-`"  A1001  "` was found and then reported as `Order   A1001  :`.
-
-## Example session
-
-```
-You: What's the status of order A1001?
-Agent: Order A1001 (无线耳机) has shipped and should arrive in a few days.
-
-You: When will it get here?
-Agent: It should arrive around 2026-04-06.
-
-You: And what's your refund policy?
-Agent: Refunds are available within 30 days of delivery for unused items...
-```
-
-Notice how the second question ("When will it get here?") works without
-re-stating the order ID — the checkpointer remembers the earlier turn.
-
-## Extending this project
-
-- Swap the mocked `_ORDERS` dict for a real database or REST API.
-- Replace the mocked `_COURTS` dict with a real campus court-booking API.
-- Add a `human-in-the-loop` interrupt before issuing refunds.
-- Persist state with `SqliteSaver` instead of `MemorySaver`.
+> 说明：项目最初参考 `thejenilsoni/master-ai-agents` 中的 LangGraph 基础示例重构扩展，替换为 DeepSeek API 接入、校园场地查询工具、显式 `StateGraph` 参数校验路由与异常/步数兜底机制。

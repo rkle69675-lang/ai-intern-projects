@@ -1,93 +1,64 @@
-# Store App
+# 校园场地预约后端服务（Spring Boot 3 + MySQL + Redis）
 
-[![CI Pipeline](https://github.com/ahmedmmordi/store-app/actions/workflows/ci.yml/badge.svg)](https://github.com/ahmedmmordi/store-app/actions/workflows/ci.yml)
-
-> **Personal Learning & Open-Source Practice**: This is a personal learning project, but it is open for anyone who wants to practice and simulate real-world open-source contributions (learning Git workflows, making pull requests, working with CI/CD pipelines, and collaborating on a Spring Boot backend).  
-> ⭐ If you find this helpful, don't forget to **star the repo** and share it with your friends!
-
-A Spring Boot 3.x store backend providing REST APIs for products, categories, customers, orders, and reactive external product integrations.
+基于 **Java 17** 与 **Spring Boot 3.5** 构建的校园体育场地预约后端服务，围绕高并发抢场场景实现了**余量查询、预约提交、取消预约**等核心接口，并通过 **Redis 分布式锁 + MySQL 唯一约束 + 本地锁自动降级** 保障数据一致性与本地可测性。
 
 ---
 
-## Tech Stack & Architecture
+## 核心功能与技术亮点
 
-- **Backend**: Java 17, Spring Boot 3.x (Web, WebFlux, Data JPA, Cache)
-- **Database & Migration**: MySQL 8.0, Flyway migrations, HikariCP
-- **Caching**: Redis Cache via Spring Cache abstraction
-- **Mapping & Validation**: MapStruct, Jakarta Validation
-- **Docs & Monitoring**: Springdoc OpenAPI (Swagger UI), Spring AOP execution logging
+### 1. 校园场地与预约核心模块
+* **数据模型与 Flyway 迁移**：新增 `Court`（场地）与 `Booking`（预约）双实体及迁移脚本 `V7__init_courts_bookings.sql`（内置 3 个种子场地），预约表添加唯一约束 `uk_booking_slot (court_id, booking_date, start_time, end_time)` 作为数据库最终防线。
+* **核心 REST 接口**：
+  * `GET /api/v1/courts`：场地列表查询
+  * `GET /api/v1/bookings/availability`：按日期与场地查询各时段剩余可约名额
+  * `POST /api/v1/bookings`：提交场地预约（含时间合法性校验及取消记录复用）
+  * `POST /api/v1/bookings/{id}/cancel`：取消预约并释放时段名额
 
-For a detailed breakdown of package responsibilities, request lifecycle, and data flow, see [ARCHITECTURE.md](ARCHITECTURE.md).
+### 2. 高并发防超卖与本地无 Redis 降级策略
+* **分布式锁防重抢（`BookingLockService`）**：预约提交时对 `courtId + date + startTime` 加锁，使用 Redis `SET key token NX EX`（TTL 10 秒）防止并发重复读到余量后超卖，并通过 Lua 脚本校验 `token` 安全释放锁，避免误删他人锁。
+* **无 Redis 自动降级**：当本地开发环境或 CI 未启动 Redis 时自动降级为 JVM 本地锁，确保服务启动与单元测试零障碍运行。
+
+### 3. 完整单元测试覆盖（12/12 通过）
+* `BookingServiceTest`（10 个用例）：覆盖正常预约、并发重复预约拦截、锁竞争失败拒绝、取消后重新激活复用、非法时间段校验、取消状态流转及不同容量下的余量统计。
+* `BookingLockServiceTest`（2 个用例）：覆盖 Redis 加锁/Lua 解锁流程及无 Redis 降级本地锁逻辑。
 
 ---
 
-## Getting Started
+## 技术栈
 
-### Prerequisites
-- Java 17+
-- Docker & Docker Compose
+* **语言与框架**：Java 17、Spring Boot 3.5（Web、WebFlux、Data JPA、Data Redis Reactive、AOP）
+* **数据库与缓存**：MySQL 8.0（HikariCP + Flyway）、Redis
+* **工程化工具**：Lombok、MapStruct、Jakarta Validation、Springdoc OpenAPI（Swagger UI）、JUnit 5 + Mockito
 
-### 1. Setup Environment
+---
+
+## 本地运行与测试
+
+### 1. 环境准备
+* JDK 17+、Maven 3.9+（或直接使用项目自带 `./mvnw`）
+* 可选：Docker Compose（一键启动 MySQL 与 Redis），或使用本地 MySQL 8.0 + Redis
+
+### 2. 运行单元测试（无需提前启动外部 Redis/MySQL）
+```bash
+cd java-backend
+./mvnw test
+# Windows PowerShell / CMD：
+mvnw.cmd test
+```
+
+### 3. 启动完整服务（需 MySQL 与 Redis）
 ```bash
 cp .env.example .env
-```
-
-### 2. Start Infrastructure (MySQL & Redis)
-```bash
 docker compose up -d
-```
-
-### 3. Run the Application
-```bash
 ./mvnw spring-boot:run
 ```
-Access the interactive API docs at: [http://localhost:8080/swagger](http://localhost:8080/swagger)
+启动后可访问 Swagger 接口文档：`http://localhost:8080/swagger`
 
-### 4. Run Tests
+### 4. 代码格式校验
 ```bash
-./mvnw clean verify
-```
-
-### 5. Stop Infrastructure
-```bash
-docker compose down
+./mvnw formatter:validate
 ```
 
 ---
 
-## Code Style & Formatting
-
-Code style is enforced via `formatter-maven-plugin`. Run these before committing:
-
-```bash
-./mvnw formatter:format    # Auto-format all files
-./mvnw formatter:validate  # Validate formatting (runs in CI)
-```
-
----
-
-## Continuous Integration (CI)
-
-Every push and pull request triggers our GitHub Actions pipeline, which runs 4 independent verification jobs:
-1. **`formatting`**: Validates Java formatting with `formatter-maven-plugin`.
-2. **`build`**: Verifies compilation of main and test sources.
-3. **`test`**: Executes all tests against containerized MySQL & Redis.
-4. **`run`**: Smoke tests boot and Swagger health response.
-
----
-
-## Contributing
-
-First-time open-source contributors are warmly welcomed! Please read our [Contributing Guide](CONTRIBUTING.md) for any details needed.
-
----
-
-## 新增：场地预约模块
-
-在原商店后端基础上新增校园场地预约功能：
-
-- 新增 `Court`（场地）与 `Booking`（预约）两个实体，预约表含唯一约束 `uk_booking_slot (court_id, booking_date, start_time, end_time)`
-- 新增三个接口：`GET /api/v1/bookings/availability`（余量查询）、`POST /api/v1/bookings`（预约提交）、`POST /api/v1/bookings/{id}/cancel`（预约取消），另有 `GET /api/v1/courts` 场地查询
-- 预约提交加 Redis 分布式锁（`SET key token NX EX`，TTL 10 秒，Lua 脚本按 token 安全解锁）防重复预约，无 Redis 时退回 JVM 本地锁
-- Flyway 新增 `V7__init_courts_bookings.sql`，含 3 个种子场地
-- 新写 `BookingServiceTest`（10 个）与 `BookingLockServiceTest`（2 个），12 个测试全部通过
+> 说明：工程脚手架基于开源项目 `ahmedmmordi/store-app` 扩展开发，在此基础上独立设计并实现了校园场地预约模块、Redis/本地降级分布式锁及全部业务单元测试。
