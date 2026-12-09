@@ -315,6 +315,39 @@ def validate_tool_calls(tool_calls: list[dict[str, Any]]) -> str:
     return ""
 
 
+def resolve_llm_config(env: dict[str, str] | None = None) -> tuple[str, str, str]:
+    """Resolve (model, base_url, api_key) across OpenAI, Gemini, and DeepSeek APIs."""
+    cfg = os.environ if env is None else env
+    if cfg.get("LLM_API_KEY"):
+        return (
+            cfg.get("LLM_MODEL", "gpt-4o-mini"),
+            cfg.get("LLM_BASE_URL", "https://api.openai.com/v1"),
+            cfg["LLM_API_KEY"],
+        )
+    if cfg.get("OPENAI_API_KEY"):
+        return (
+            cfg.get("LLM_MODEL", "gpt-4o-mini"),
+            cfg.get("LLM_BASE_URL", "https://api.openai.com/v1"),
+            cfg["OPENAI_API_KEY"],
+        )
+    if cfg.get("GEMINI_API_KEY"):
+        return (
+            cfg.get("LLM_MODEL", "gemini-2.5-flash"),
+            cfg.get(
+                "LLM_BASE_URL",
+                "https://generativelanguage.googleapis.com/v1beta/openai/",
+            ),
+            cfg["GEMINI_API_KEY"],
+        )
+    if cfg.get("DEEPSEEK_API_KEY"):
+        return (
+            cfg.get("LLM_MODEL", "deepseek-chat"),
+            cfg.get("LLM_BASE_URL", "https://api.deepseek.com/v1"),
+            cfg["DEEPSEEK_API_KEY"],
+        )
+    return ("", "", "")
+
+
 def build_agent(llm: Any = None, checkpointer: Any = None):
     """Build the explicit LangGraph StateGraph with parameter validation & fallbacks."""
     from langchain_core.messages import AIMessage, AnyMessage, SystemMessage, ToolMessage
@@ -337,10 +370,11 @@ def build_agent(llm: Any = None, checkpointer: Any = None):
     if llm is None:
         from langchain_openai import ChatOpenAI
 
+        model_name, base_url, api_key = resolve_llm_config()
         llm = ChatOpenAI(
-            model="deepseek-chat",
-            base_url="https://api.deepseek.com/v1",
-            api_key=os.getenv("DEEPSEEK_API_KEY"),
+            model=model_name or "deepseek-chat",
+            base_url=base_url or "https://api.deepseek.com/v1",
+            api_key=api_key or None,
             temperature=0,
         )
 
@@ -722,6 +756,15 @@ def selftest() -> int:
         )
     )
 
+    checks.append(
+        (
+            "multi-model config resolves OpenAI, Gemini, and DeepSeek endpoints",
+            resolve_llm_config({"OPENAI_API_KEY": "k1"})[0] == "gpt-4o-mini"
+            and "generativelanguage.googleapis.com"
+            in resolve_llm_config({"GEMINI_API_KEY": "k2"})[1]
+            and resolve_llm_config({"DEEPSEEK_API_KEY": "k3"})[0] == "deepseek-chat",
+        )
+    )
     checks.extend(run_benchmark_check())
     checks.extend(_selftest_langgraph_state_machine())
 
@@ -740,8 +783,8 @@ def run_live_eval() -> int:
     from dotenv import load_dotenv
 
     load_dotenv()
-    if not os.getenv("DEEPSEEK_API_KEY"):
-        print("DEEPSEEK_API_KEY not set; running offline benchmark validation instead.")
+    if not resolve_llm_config()[2]:
+        print("No LLM API key set; running offline benchmark validation instead.")
         return selftest()
 
     from langchain_core.messages import HumanMessage
@@ -807,11 +850,14 @@ def main() -> None:
     from dotenv import load_dotenv
 
     load_dotenv()
-    if not os.getenv("DEEPSEEK_API_KEY"):
-        raise SystemExit("Please set the DEEPSEEK_API_KEY environment variable.")
+    model_name, _, api_key = resolve_llm_config()
+    if not api_key:
+        raise SystemExit(
+            "Please set OPENAI_API_KEY, GEMINI_API_KEY, DEEPSEEK_API_KEY, or LLM_API_KEY."
+        )
 
     agent = build_agent()
-    print("=== 多工具企业办公 AI Agent 助手 (LangGraph + DeepSeek) ===")
+    print(f"=== 多工具企业办公 AI Agent 助手 (LangGraph + {model_name}) ===")
     print("输入 'quit' 退出。可测试：内部文档检索、日程创建、文档摘要（DOC-101~103）、工单查询（TK-2001~2003）。\n")
 
     while True:
