@@ -18,9 +18,9 @@
 * **分布式锁防重抢（`BookingLockService`）**：预约提交时对 `courtId + date + startTime` 加锁，使用 Redis `SET key token NX EX`（TTL 10 秒）防止并发重复读到余量后超卖，并通过 Lua 脚本校验 `token` 安全释放锁，避免误删他人锁。
 * **无 Redis 自动降级**：当本地开发环境或 CI 未启动 Redis 时自动降级为 JVM 本地锁，确保服务启动与单元测试零障碍运行。
 
-### 3. 完整单元测试覆盖（12/12 通过）
+### 3. 完整单元测试与并发防超卖压测
 * `BookingServiceTest`（10 个用例）：覆盖正常预约、并发重复预约拦截、锁竞争失败拒绝、取消后重新激活复用、非法时间段校验、取消状态流转及不同容量下的余量统计。
-* `BookingLockServiceTest`（2 个用例）：覆盖 Redis 加锁/Lua 解锁流程及无 Redis 降级本地锁逻辑。
+* `BookingLockServiceTest`（3 个用例）：覆盖加锁/安全解锁校验、无 Redis 自动降级本地锁，以及 **`CountDownLatch` 30 线程同时争抢同一场地时段的多线程并发压测（实测仅 1 笔成功、29 笔拦截、0 超卖）**。
 
 ---
 

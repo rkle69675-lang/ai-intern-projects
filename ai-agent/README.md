@@ -1,19 +1,19 @@
-# 多工具 AI Agent 任务助手（LangGraph StateGraph + DeepSeek API）
+# 多工具企业办公 AI Agent 助手（LangGraph StateGraph + DeepSeek API）
 
-基于 **LangGraph `StateGraph`** 与 **Function Calling（JSON Schema）** 构建的多工具协同智能体，接入 **DeepSeek API（`deepseek-chat`）**，支持多轮上下文记忆、参数缺省校验反问与步数/异常兜底。
+基于 **LangGraph 显式 `StateGraph`** 与 **Function Calling（JSON Schema）** 构建的企业办公多工具协同 Agent，集成**内部文档检索（`search_kb`）、日程创建与提醒（`schedule_task`）、文档摘要（`summarize_doc`）及工单状态查询（`query_ticket`）** 4 类办公工具，支持多轮上下文状态流转、缺参反问拦截与步数/异常兜底。
 
 ---
 
-## 核心架构与状态流转
+## 核心架构与状态机设计
 
 ```text
-START ──▶ agent（DeepSeek 工具调度）
+START ──▶ agent（DeepSeek 意图路由与工具调度）
             │
-            ├── 无 tool_calls ──────────────────────────▶ END
+            ├── 无 tool_calls ──────────────────────────────▶ END
             │
             └── 有 tool_calls ──▶ validate_params（参数校验节点）
                                     │
-                                    ├── 缺参 / 幻觉占位 / 日期非法 ──▶ clarify（反问补全）──▶ END
+                                    ├── 缺参 / 幻觉占位 / 时间格式非法 ──▶ clarify（反问补全）──▶ END
                                     │
                                     └── 校验通过 ──▶ tools（执行工具 + 异常捕获）
                                                        │
@@ -21,25 +21,25 @@ START ──▶ agent（DeepSeek 工具调度）
                                                        └── 正常返回 ──▶ agent
 ```
 
-### 关键设计
-* **防“脑补幻觉参数”**：`validate_params` 节点在工具执行前拦截空值、占位符（如 `未知`、`待确认`、`场地`）及非法日期格式（非 `YYYY-MM-DD`），自动补齐协议所需的取消 `ToolMessage` 后强制路由至 `clarify` 反问分支，由用户多轮补充后继续。
-* **防死循环与异常兜底**：通过 `recursion_limit`（默认 `8`）限制单轮最大推理步数，并在工具调用层捕获异常、统计连续错误次数（超过上限触发 `fallback` 节点优雅降级）。
-* **多轮会话状态持久化**：集成 LangGraph `MemorySaver` Checkpointer 按 `thread_id` 保存上下文。
+### 解决的核心工程问题
+1. **拦截多轮对话“脑补幻觉参数”**：当用户只说“帮我查下工单”或“定个明天下午的周会”而缺少工单号/精确时间戳时，模型容易填入 `"未知"`、`"待确认"` 等占位参数。`validate_params` 节点在工具执行前进行强校验（正则校验 `TK-\d+`、`DOC-\d+` 及 `YYYY-MM-DD HH:MM` 时间格式），拦截后配对补齐 `ToolMessage` 并强制路由至 `clarify` 分支主动反问。
+2. **防止工具异常引发死循环**：显式设置 `recursion_limit=8`，并在 `tools` 节点对工具异常统一捕获计数，连续失败达阈值自动跳转 `fallback` 节点优雅降级。
+3. **30 条多场景办公评测基准集（[`eval_30_cases.json`](./eval_30_cases.json)）**：覆盖 4 类办公工具调用（22 条）与缺参反问拦截（8 条）共 30 条真实办公指令，用于对比测试 DeepSeek、Claude 与 ChatGPT 的结构化抽取稳定性与回归验证。
 
 ---
 
-## 集成工具列表
+## 工具列表（JSON Schema）
 
-| 工具名 | 功能说明 | 关键参数与校验规则 |
+| 工具函数 | 办公场景说明 | 参数与校验规则 |
 | --- | --- | --- |
-| `query_court` | 查询校园体育场地余量（羽毛球/篮球/网球/乒乓球） | `venue`（必填，自动兼容“场/馆”后缀）、`day`（可选，校验 `YYYY-MM-DD`） |
-| `lookup_order` | 查询订单详情与状态（示例单号 `A1001`~`A1003`） | `order_id`（必填，去空格转大写，拦截占位符） |
-| `estimate_shipping` | 估算已发货订单预计送达日期 | `order_id`（必填，区分 `processing`/`delivered` 状态） |
-| `refund_policy` | 返回退换货与退款时效规则 | 无参数 |
+| `search_kb` | 内部制度与 SOP 文档检索（差旅报销、VPN、考勤年假、发布 SOP） | `query`（必填，拦截泛化空值/占位符）、`category`（可选分类过滤） |
+| `schedule_task` | 创建办公日程与事项提醒 | `title`（必填）、`due_time`（必填，强校验 `YYYY-MM-DD HH:MM`）、`assignee`（可选） |
+| `summarize_doc` | 按文档编号提取结构化核心要点摘要 | `doc_id`（必填，校验 `DOC-xxx` 编号规范）、`max_points`（默认 3 条） |
+| `query_ticket` | 查询 IT 运维 / 财务报销 / 权限申请工单进度 | `ticket_id`（必填，校验 `TK-xxxx` 编号规范，自动大小写/空白清洗） |
 
 ---
 
-## 快速开始
+## 快速运行与验证
 
 ### 1. 安装依赖
 ```bash
@@ -49,24 +49,16 @@ pip install -r requirements.txt
 uv venv && uv pip install -r requirements.txt
 ```
 
-### 2. 配置密钥（仅从环境变量读取）
+### 2. 离线自测（无需 API Key，验证 4 类工具 + 参数拦截 + StateGraph 多轮流转 + 评测集校验）
+```bash
+python office_agent.py --selftest
+```
+
+### 3. 运行 30 条办公指令集评测 / 交互式对话
 ```bash
 cp .env.example .env
-# 在 .env 中填入你的密钥：
-# DEEPSEEK_API_KEY=sk-...
+# 在 .env 中配置 DEEPSEEK_API_KEY=sk-...
+
+python office_agent.py --eval   # 运行 30 条多场景办公指令评测
+python office_agent.py          # 启动多轮终端交互助手
 ```
-
-### 3. 运行自测（无需 API Key）
-```bash
-python support_agent.py --selftest
-```
-自测覆盖 4 个工具的边界条件、参数校验拦截逻辑，以及真实 `StateGraph` 编排分支（缺参反问路由、正常工具执行、`recursion_limit` 兜底）。
-
-### 4. 启动多轮交互对话
-```bash
-python support_agent.py
-```
-
----
-
-> 说明：项目最初参考 `thejenilsoni/master-ai-agents` 中的 LangGraph 基础示例重构扩展，替换为 DeepSeek API 接入、校园场地查询工具、显式 `StateGraph` 参数校验路由与异常/步数兜底机制。
